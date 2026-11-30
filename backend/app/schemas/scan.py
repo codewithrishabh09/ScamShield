@@ -7,7 +7,7 @@ ALLOWED_INPUT_TYPES = {"message", "url"}
 
 
 class ScanCreate(BaseModel):
-    input_type: str
+    input_type: str = Field(min_length=1, max_length=30)
     content: str = Field(min_length=1, max_length=10000)
 
 
@@ -39,7 +39,7 @@ class AnalysisDetail(BaseModel):
     recommendation: str | None = None
     priority: str | None = None
     summary: str | None = None
-    why: list[ExplanationItem] = []
+    why: list[ExplanationItem] = Field(default_factory=list)
 
 
 class ScanDetailResponse(BaseModel):
