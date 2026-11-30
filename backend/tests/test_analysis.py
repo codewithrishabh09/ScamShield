@@ -1,124 +1,97 @@
+from dataclasses import dataclass
 from decimal import Decimal
 
-from app.detectors.base import DetectionFinding
+import pytest
+
+from app.services import analysis
 from app.services.analysis import (
-    build_recommendation,
-    determine_category,
-    determine_verdict,
+    calculate_ml_score,
+    is_ml_signal_strong,
+    safe_classify,
+    serialize_signals,
 )
+from app.services.ml_classifier import MLClassification
 
 
-def create_finding(
-    category: str,
-    score: str,
-) -> DetectionFinding:
-    return DetectionFinding(
-        pattern_name="test_pattern",
-        finding_type="test_pattern",
-        category=category,
-        severity="high",
-        title="Test finding",
-        description="Test description",
-        evidence="test evidence",
-        score_contribution=Decimal(score),
-    )
+@dataclass
+class FakeSignal:
+    signal_type: str
+    title: str
+    score_contribution: Decimal
 
 
-def test_determine_category_returns_most_common_category() -> None:
-    findings = [
-        create_finding("phishing", "15.00"),
-        create_finding("phishing", "20.00"),
-        create_finding("otp_scam", "25.00"),
+def test_ml_signal_is_strong_above_threshold() -> None:
+    result = MLClassification(category="otp_scam", confidence=0.91)
+
+    assert is_ml_signal_strong(result) is True
+
+
+def test_ml_signal_is_weak_below_threshold() -> None:
+    result = MLClassification(category="otp_scam", confidence=0.50)
+
+    assert is_ml_signal_strong(result) is False
+
+
+def test_ml_signal_is_weak_when_missing() -> None:
+    assert is_ml_signal_strong(None) is False
+
+
+def test_ml_score_scales_with_confidence() -> None:
+    result = MLClassification(category="otp_scam", confidence=0.91)
+
+    assert calculate_ml_score(result) == Decimal("18.20")
+
+
+def test_ml_score_is_capped_at_max() -> None:
+    result = MLClassification(category="otp_scam", confidence=1.0)
+
+    assert calculate_ml_score(result) == Decimal("20.00")
+
+
+def test_ml_score_is_zero_for_weak_or_missing_result() -> None:
+    weak = MLClassification(category="otp_scam", confidence=0.40)
+
+    assert calculate_ml_score(weak) == Decimal("0")
+    assert calculate_ml_score(None) == Decimal("0")
+
+
+def test_serialize_signals_converts_decimal_to_float() -> None:
+    signals = [
+        FakeSignal(
+            signal_type="suspicious_tld",
+            title="Suspicious domain extension",
+            score_contribution=Decimal("30"),
+        )
     ]
 
-    category = determine_category(findings)
+    serialized = serialize_signals(signals)
 
-    assert category == "phishing"
-
-
-def test_determine_category_without_findings() -> None:
-    category = determine_category([])
-
-    assert category == "unknown"
-
-
-def test_determine_verdict_likely_safe() -> None:
-    assert (
-        determine_verdict(Decimal("20.00"))
-        == "likely_safe"
-    )
+    assert serialized == [
+        {
+            "signal_type": "suspicious_tld",
+            "title": "Suspicious domain extension",
+            "score_contribution": 30.0,
+        }
+    ]
 
 
-def test_determine_verdict_suspicious() -> None:
-    assert (
-        determine_verdict(Decimal("30.00"))
-        == "suspicious"
-    )
+def test_safe_classify_returns_none_when_model_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_missing(text: str):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(analysis, "classify_text", raise_missing)
+
+    assert safe_classify("any text") is None
 
 
-def test_determine_verdict_high_risk() -> None:
-    assert (
-        determine_verdict(Decimal("60.00"))
-        == "high_risk"
-    )
+def test_safe_classify_returns_none_on_unexpected_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raise_error(text: str):
+        raise RuntimeError("boom")
 
+    monkeypatch.setattr(analysis, "classify_text", raise_error)
 
-def test_determine_verdict_scam() -> None:
-    assert (
-        determine_verdict(Decimal("80.00"))
-        == "scam"
-    )
-
-
-def test_recommendation_for_critical_risk() -> None:
-    recommendation = build_recommendation(
-        Decimal("85.00"),
-        [
-            create_finding("otp_scam", "25.00"),
-        ],
-    )
-
-    assert "Do not interact" in recommendation
-    assert "OTP" in recommendation
-
-
-def test_recommendation_for_high_risk() -> None:
-    recommendation = build_recommendation(
-        Decimal("65.00"),
-        [
-            create_finding("phishing", "20.00"),
-        ],
-    )
-
-    assert "Do not share sensitive information" in recommendation
-
-
-def test_recommendation_for_medium_risk() -> None:
-    recommendation = build_recommendation(
-        Decimal("40.00"),
-        [
-            create_finding("phishing", "15.00"),
-        ],
-    )
-
-    assert "Verify the sender" in recommendation
-
-
-def test_recommendation_for_low_risk_with_findings() -> None:
-    recommendation = build_recommendation(
-        Decimal("15.00"),
-        [
-            create_finding("phishing", "15.00"),
-        ],
-    )
-
-    assert "No strong scam indicators" in recommendation
-
-
-def test_recommendation_for_low_risk_without_findings() -> None:
-    recommendation = build_recommendation(
-        Decimal("0.00"),
-        [],
-    )
-
-    assert "No significant scam indicators" in recommendation
+    assert safe_classify("any text") is None
