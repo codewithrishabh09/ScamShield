@@ -1,6 +1,7 @@
 import uuid
+from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,6 +28,28 @@ async def create_scan(
     await db.refresh(scan)
 
     return scan
+
+
+async def mark_scan_failed(
+    db: AsyncSession,
+    *,
+    scan_id: uuid.UUID,
+) -> None:
+    """Mark a scan as failed after the analysis pipeline raised an error."""
+    # Discard any half-written analysis rows from the failed attempt
+    await db.rollback()
+
+    # Use an UPDATE by id instead of touching the ORM object, which is
+    # expired after the rollback and would raise MissingGreenlet in async code
+    await db.execute(
+        update(Scan)
+        .where(Scan.id == scan_id)
+        .values(
+            status="failed",
+            completed_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.commit()
 
 
 async def get_user_scan(
