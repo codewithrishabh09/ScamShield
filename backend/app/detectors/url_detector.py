@@ -49,7 +49,6 @@ def detect_url_signals(
     hostname = parsed_url.hostname or ""
     path = parsed_url.path.lower()
 
-    # HTTP instead of HTTPS
     if parsed_url.scheme.lower() == "http":
         signals.append(
             URLSignal(
@@ -65,7 +64,6 @@ def detect_url_signals(
             )
         )
 
-    # Suspicious TLD
     tld = _extract_tld(hostname)
 
     if tld in SUSPICIOUS_TLDS:
@@ -82,7 +80,6 @@ def detect_url_signals(
             )
         )
 
-    # IP address instead of domain
     if _is_ip_address(hostname):
         signals.append(
             URLSignal(

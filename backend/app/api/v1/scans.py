@@ -94,7 +94,6 @@ async def create_new_scan(
             detail="Scan content cannot be empty.",
         )
 
-    # Read ids up front: ORM objects expire after a commit
     user_id = current_user.id
 
     scan = await create_scan(
@@ -109,8 +108,6 @@ async def create_new_scan(
     try:
         output = await analyze_scan(db, scan)
     except Exception:
-        # Log the real traceback, mark the scan as failed so it does not
-        # stay "pending" forever, and return a clean error to the client
         logger.exception("Scan analysis failed for scan %s", scan_id)
         await mark_scan_failed(db, scan_id=scan_id)
         raise HTTPException(

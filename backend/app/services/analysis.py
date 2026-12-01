@@ -32,16 +32,12 @@ from app.services.url_analyzer import analyze_content_urls
 
 logger = logging.getLogger(__name__)
 
-# Minimum confidence required before the ML result is used
 ML_CONFIDENCE_THRESHOLD = 0.70
 
-# Maximum number of points the ML classifier can add to the risk score
 ML_MAX_SCORE = Decimal("20")
 
-# Identifies the model in the stored finding metadata
 ML_MODEL_NAME = "tfidf-logistic-regression-v1"
 
-# Maximum evidence length stored for the ML finding
 ML_EVIDENCE_MAX_CHARS = 500
 
 
@@ -65,7 +61,6 @@ def serialize_signals(signals) -> list[dict]:
         else:
             data = dict(vars(signal))
 
-        # Decimal is not JSON serializable, so convert it to float
         for key, value in data.items():
             if isinstance(value, Decimal):
                 data[key] = float(value)
@@ -109,7 +104,6 @@ def calculate_ml_score(ml_result: MLClassification | None) -> Decimal:
         ML_MAX_SCORE,
     )
 
-    # Match the Numeric(5, 2) column precision
     return score.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
@@ -117,8 +111,6 @@ async def analyze_scan(
     db: AsyncSession,
     scan: Scan,
 ) -> ScanAnalysisOutput:
-    # Read the values up front: after a commit the ORM object is expired,
-    # and accessing its attributes in async code raises MissingGreenlet.
     scan_id = scan.id
     scan_content = scan.content
 
@@ -137,8 +129,6 @@ async def analyze_scan(
         [result.risk_score for result in url_results]
     )
 
-    # The ML score must be calculated BEFORE the combined score,
-    # otherwise it would not be included in the final risk.
     ml_score = calculate_ml_score(ml_result)
 
     combined_score = min(
@@ -165,7 +155,6 @@ async def analyze_scan(
         category,
     )
 
-    # Rule matches and URL signals are explained together
     all_findings = list(rule_matches)
 
     for result in url_results:
@@ -173,7 +162,6 @@ async def analyze_scan(
 
     explanations = build_explanations(all_findings)
 
-    # Add the ML finding to the explanations so it shows up in "why"
     if ml_strong:
         explanations.append(
             Explanation(
@@ -202,9 +190,7 @@ async def analyze_scan(
         risk_level=risk_level,
         category=category,
         verdict=verdict,
-        # Store only the action string; the column is VARCHAR
         recommendation=recommendation.action,
-        # Record every component that contributed, for traceability
         model_version=(
             "rules-v1+url-v1+ml-tfidf-lr-v1"
             if ml_strong
@@ -213,7 +199,6 @@ async def analyze_scan(
     )
 
     db.add(analysis_result)
-    # Flush so analysis_result.id is generated before creating findings
     await db.flush()
 
     for match in rule_matches:
