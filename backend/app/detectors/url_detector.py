@@ -94,7 +94,6 @@ def detect_url_signals(
             )
         )
 
-    # Punycode
     if "xn--" in hostname.lower():
         signals.append(
             URLSignal(
@@ -109,7 +108,6 @@ def detect_url_signals(
             )
         )
 
-    # Excessive subdomains
     subdomain_count = max(
         hostname.count(".") - 1,
         0,
@@ -129,7 +127,6 @@ def detect_url_signals(
             )
         )
 
-    # Very long URL
     if len(parsed_url.geturl()) > 150:
         signals.append(
             URLSignal(
@@ -144,7 +141,6 @@ def detect_url_signals(
             )
         )
 
-    # Suspicious path terms
     matched_terms = [
         term
         for term in SUSPICIOUS_PATH_TERMS
@@ -166,7 +162,6 @@ def detect_url_signals(
             )
         )
 
-    # Suspicious characters
     if "@" in parsed_url.geturl():
         signals.append(
             URLSignal(
@@ -181,7 +176,6 @@ def detect_url_signals(
             )
         )
 
-    # Encoded characters
     encoded_count = parsed_url.geturl().count("%")
 
     if encoded_count >= 5:
