@@ -1,7 +1,7 @@
 from decimal import Decimal
 
 from app.detectors.base import DetectionFinding
-
+from collections import Counter
 
 SEVERITY_MULTIPLIERS = {
     "low": Decimal("0.75"),
@@ -43,3 +43,33 @@ def get_risk_level(score: Decimal) -> str:
         return "medium"
 
     return "low"
+
+def deduplicate_findings(
+    findings: list[DetectionFinding],
+) -> list[DetectionFinding]:
+    seen: set[str] = set()
+    unique_findings: list[DetectionFinding] = []
+
+    for finding in findings:
+        key = finding.finding_type
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+        unique_findings.append(finding)
+
+    return unique_findings
+
+def determine_category(
+    findings: list[DetectionFinding],
+) -> str:
+    if not findings:
+        return "unknown"
+
+    categories = Counter(
+        finding.category
+        for finding in findings
+    )
+
+    return categories.most_common(1)[0][0]
