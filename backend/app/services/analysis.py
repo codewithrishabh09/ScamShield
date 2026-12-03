@@ -11,22 +11,16 @@ from app.models.analysis_result import AnalysisResult
 from app.models.risk_finding import RiskFinding
 from app.models.scan import Scan
 from app.models.url_analysis import URLAnalysis
+from app.risk.engine import calculate_risk
+from app.risk.explainability import build_explanation
 from app.risk.risk_engine import (
-    calculate_risk_score,
-    determine_category,
     determine_risk_level,
     determine_verdict,
-)
-from app.services.explanation import (
-    Explanation,
-    build_explanations,
-    build_risk_summary,
 )
 from app.services.ml_classifier import (
     MLClassification,
     classify_text,
 )
-from app.services.recommendation import build_recommendation
 from app.services.url_analyzer import analyze_content_urls
 
 
@@ -46,7 +40,7 @@ class ScanAnalysisOutput:
     analysis_result: AnalysisResult
     risk_summary: str
     recommendation: Any
-    explanations: list[Explanation]
+    explanations: list[Any]
 
 
 def serialize_signals(signals) -> list[dict]:
@@ -121,68 +115,32 @@ async def analyze_scan(
     ml_result = safe_classify(scan_content)
     ml_strong = is_ml_signal_strong(ml_result)
 
-    rule_score = calculate_risk_score(
-        [match.score_contribution for match in rule_matches]
+    # Rule findings + URL signals go through the new risk engine together.
+    findings = list(rule_matches)
+
+    for result in url_results:
+        findings.extend(result.signals)
+
+    risk_result = calculate_risk(findings)
+    explanation = build_explanation(
+        risk_result,
+        findings,
     )
 
-    url_score = calculate_risk_score(
-        [result.risk_score for result in url_results]
-    )
-
+    # ML is an optional extra signal added on top of the engine score.
     ml_score = calculate_ml_score(ml_result)
 
     combined_score = min(
-        rule_score + url_score + ml_score,
+        Decimal(str(risk_result.score)) + ml_score,  # ASSUMPTION: .score
         Decimal("100"),
     )
 
     risk_level = determine_risk_level(combined_score)
-
-    categories = [match.category for match in rule_matches]
-
-    if any(result.is_suspicious for result in url_results):
-        categories.append("phishing")
-
-    if ml_strong:
-        categories.append(ml_result.category)
-
-    category = determine_category(categories)
-
     verdict = determine_verdict(combined_score)
 
-    recommendation = build_recommendation(
-        combined_score,
-        category,
-    )
-
-    all_findings = list(rule_matches)
-
-    for result in url_results:
-        all_findings.extend(result.signals)
-
-    explanations = build_explanations(all_findings)
-
-    if ml_strong:
-        explanations.append(
-            Explanation(
-                finding_type="ml_classification",
-                title=f"ML model detected {ml_result.category}",
-                description=(
-                    "The NLP classifier identified language "
-                    "patterns associated with this scam category."
-                ),
-                evidence=None,
-                severity="medium",
-                score_contribution=ml_score,
-            )
-        )
-
-    risk_summary = build_risk_summary(
-        combined_score,
-        risk_level,
-        category,
-        explanations,
-    )
+    category = risk_result.category  # ASSUMPTION: .category
+    if not category and ml_strong:
+        category = ml_result.category
 
     analysis_result = AnalysisResult(
         scan_id=scan_id,
@@ -190,7 +148,7 @@ async def analyze_scan(
         risk_level=risk_level,
         category=category,
         verdict=verdict,
-        recommendation=recommendation.action,
+        recommendation=explanation.recommendation.summary,
         model_version=(
             "rules-v1+url-v1+ml-tfidf-lr-v1"
             if ml_strong
@@ -256,7 +214,7 @@ async def analyze_scan(
 
     return ScanAnalysisOutput(
         analysis_result=analysis_result,
-        risk_summary=risk_summary,
-        recommendation=recommendation,
-        explanations=explanations,
+        risk_summary=explanation.summary,  # ASSUMPTION: .summary
+        recommendation=explanation.recommendation,
+        explanations=explanation.items,  # ASSUMPTION: .items
     )
