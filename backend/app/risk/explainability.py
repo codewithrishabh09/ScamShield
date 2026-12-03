@@ -38,7 +38,6 @@ def build_explanation(
         )
 
     recommendation = build_recommendation(
-        risk,
         findings,
     )
 

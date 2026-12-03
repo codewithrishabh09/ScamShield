@@ -12,10 +12,12 @@ from app.models.risk_finding import RiskFinding
 from app.models.scan import Scan
 from app.models.url_analysis import URLAnalysis
 from app.risk.engine import calculate_risk
+from app.risk.explainability import Explanation as RiskExplanation
 from app.risk.explainability import build_explanation
-from app.risk.risk_engine import (
-    determine_risk_level,
-    determine_verdict,
+from app.risk.scoring import deduplicate_findings
+from app.services.explanation import (
+    Explanation,
+    build_explanations,
 )
 from app.services.ml_classifier import (
     MLClassification,
@@ -40,7 +42,8 @@ class ScanAnalysisOutput:
     analysis_result: AnalysisResult
     risk_summary: str
     recommendation: Any
-    explanations: list[Any]
+    explanations: list[Explanation]
+    explanation: RiskExplanation
 
 
 def serialize_signals(signals) -> list[dict]:
@@ -114,40 +117,49 @@ async def analyze_scan(
 
     ml_result = safe_classify(scan_content)
     ml_strong = is_ml_signal_strong(ml_result)
-
-    # Rule findings + URL signals go through the new risk engine together.
-    findings = list(rule_matches)
-
-    for result in url_results:
-        findings.extend(result.signals)
-
-    risk_result = calculate_risk(findings)
-    explanation = build_explanation(
-        risk_result,
-        findings,
-    )
-
-    # ML is an optional extra signal added on top of the engine score.
     ml_score = calculate_ml_score(ml_result)
 
-    combined_score = min(
-        Decimal(str(risk_result.score)) + ml_score,  # ASSUMPTION: .score
-        Decimal("100"),
+    all_findings = list(rule_matches)
+
+    for result in url_results:
+        all_findings.extend(result.signals)
+
+    unique_findings = deduplicate_findings(all_findings)
+
+    risk_result = calculate_risk(
+        unique_findings,
+        extra_score=ml_score,
+        extra_category=ml_result.category if ml_strong else None,
     )
 
-    risk_level = determine_risk_level(combined_score)
-    verdict = determine_verdict(combined_score)
+    explanation = build_explanation(
+        risk_result,
+        unique_findings,
+    )
 
-    category = risk_result.category  # ASSUMPTION: .category
-    if not category and ml_strong:
-        category = ml_result.category
+    explanations = build_explanations(all_findings)
+
+    if ml_strong:
+        explanations.append(
+            Explanation(
+                finding_type="ml_classification",
+                title=f"ML model detected {ml_result.category}",
+                description=(
+                    "The NLP classifier identified language "
+                    "patterns associated with this scam category."
+                ),
+                evidence=None,
+                severity="medium",
+                score_contribution=ml_score,
+            )
+        )
 
     analysis_result = AnalysisResult(
         scan_id=scan_id,
-        risk_score=combined_score,
-        risk_level=risk_level,
-        category=category,
-        verdict=verdict,
+        risk_score=risk_result.risk_score,
+        risk_level=risk_result.risk_level,
+        category=risk_result.category,
+        verdict=risk_result.verdict,
         recommendation=explanation.recommendation.summary,
         model_version=(
             "rules-v1+url-v1+ml-tfidf-lr-v1"
@@ -163,7 +175,7 @@ async def analyze_scan(
         db.add(
             RiskFinding(
                 analysis_id=analysis_result.id,
-                finding_type=match.pattern_name,
+                finding_type=match.finding_type,
                 severity=match.severity,
                 title=match.title,
                 description=match.description,
@@ -214,7 +226,8 @@ async def analyze_scan(
 
     return ScanAnalysisOutput(
         analysis_result=analysis_result,
-        risk_summary=explanation.summary,  # ASSUMPTION: .summary
+        risk_summary=explanation.summary,
         recommendation=explanation.recommendation,
-        explanations=explanation.items,  # ASSUMPTION: .items
+        explanations=explanations,
+        explanation=explanation,
     )
