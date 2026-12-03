@@ -43,9 +43,9 @@ def build_scan_detail(
             "category": scan.analysis_result.category,
             "verdict": scan.analysis_result.verdict,
             "recommendation": scan.analysis_result.recommendation,
-            "priority": (
-                output.recommendation.priority if output else None
-            ),
+            # The risk explanation's Recommendation has `summary` and
+            # `actions`; it does not include the legacy `priority` field.
+            "priority": None,
             "summary": output.risk_summary if output else None,
             "why": (
                 [asdict(item) for item in output.explanations]
