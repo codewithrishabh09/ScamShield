@@ -11,6 +11,21 @@ class ScanCreate(BaseModel):
     content: str = Field(min_length=1, max_length=10000)
 
 
+class RecommendationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    summary: str
+    actions: list[str] = Field(default_factory=list)
+
+
+class ExplanationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    summary: str
+    reasons: list[str] = Field(default_factory=list)
+    recommendation: RecommendationResponse
+
+
 class ScanResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -20,6 +35,7 @@ class ScanResponse(BaseModel):
     status: str
     created_at: datetime
     completed_at: datetime | None = None
+    explanation: ExplanationResponse | None = None
 
 
 class ExplanationItem(BaseModel):
@@ -50,6 +66,7 @@ class ScanDetailResponse(BaseModel):
     created_at: datetime
     completed_at: datetime | None = None
     analysis: AnalysisDetail | None = None
+    explanation: ExplanationResponse | None = None
 
 
 class ScanListResponse(BaseModel):
