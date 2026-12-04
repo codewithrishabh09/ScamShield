@@ -3,12 +3,20 @@ from sqlalchemy import text
 
 from app.api.v1.router import api_router
 from app.db.session import AsyncSessionLocal
+from app.middleware.security_headers import (
+    SecurityHeadersMiddleware,
+)
 
 
 app = FastAPI(
     title="ScamShield API",
     description="AI-powered digital scam detection and risk analysis platform.",
     version="0.1.0",
+)
+
+
+app.add_middleware(
+    SecurityHeadersMiddleware,
 )
 
 
