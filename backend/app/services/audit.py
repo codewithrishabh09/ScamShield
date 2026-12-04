@@ -24,7 +24,7 @@ async def create_audit_log(
         resource_id=resource_id,
         ip_address=ip_address,
         user_agent=user_agent,
-        metadata=metadata,
+        extra_metadata=metadata,
     )
 
     db.add(audit_log)
