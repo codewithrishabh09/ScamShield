@@ -1,7 +1,6 @@
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.scan import Scan
@@ -25,22 +24,25 @@ async def create_feedback(
     if result.scalar_one_or_none() is None:
         raise ValueError("Scan not found.")
 
-    statement = (
-        insert(UserFeedback)
-        .values(
+    result = await db.execute(
+        select(UserFeedback).where(
+            UserFeedback.scan_id == scan_id,
+            UserFeedback.user_id == user_id,
+        )
+    )
+    feedback = result.scalar_one_or_none()
+
+    if feedback is None:
+        feedback = UserFeedback(
             scan_id=scan_id,
             user_id=user_id,
             is_correct=is_correct,
             comment=comment,
         )
-        .on_conflict_do_update(
-            constraint="uq_user_feedback_scan_user",
-            set_={
-                "is_correct": is_correct,
-                "comment": comment,
-            },
-        )
-        .returning(UserFeedback)
-    )
-    result = await db.execute(statement)
-    return result.scalar_one()
+        db.add(feedback)
+    else:
+        feedback.is_correct = is_correct
+        feedback.comment = comment
+
+    await db.flush()
+    return feedback

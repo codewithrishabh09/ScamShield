@@ -6,7 +6,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Text,
-    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -17,13 +16,6 @@ from app.db.base import Base
 
 class UserFeedback(Base):
     __tablename__ = "user_feedback"
-    __table_args__ = (
-        UniqueConstraint(
-            "scan_id",
-            "user_id",
-            name="uq_user_feedback_scan_user",
-        ),
-    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
