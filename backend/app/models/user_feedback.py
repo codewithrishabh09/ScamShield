@@ -1,7 +1,14 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Text, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -10,6 +17,13 @@ from app.db.base import Base
 
 class UserFeedback(Base):
     __tablename__ = "user_feedback"
+    __table_args__ = (
+        UniqueConstraint(
+            "scan_id",
+            "user_id",
+            name="uq_user_feedback_scan_user",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

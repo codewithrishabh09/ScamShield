@@ -154,6 +154,7 @@ async def list_scans(
         page=page,
         page_size=page_size,
         total=total,
+        pages=(total + page_size - 1) // page_size,
     )
 
 

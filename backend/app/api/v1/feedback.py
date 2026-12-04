@@ -25,7 +25,7 @@ async def submit_feedback(
     payload: FeedbackCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-):
+) -> FeedbackResponse:
     try:
         feedback = await create_feedback(
             db=db,
