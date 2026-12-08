@@ -2,10 +2,23 @@ import logging
 import uuid
 from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    status,
+)
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import AuditAction
+from app.core.audit_context import get_request_metadata
+from app.core.config import settings
+from app.core.rate_limit import RateLimiter
 from app.db.dependencies import get_current_user, get_db
+from app.db.redis import get_redis
 from app.models.user import User
 from app.schemas.scan import (
     ALLOWED_INPUT_TYPES,
@@ -14,6 +27,7 @@ from app.schemas.scan import (
     ScanListResponse,
 )
 from app.services.analysis import ScanAnalysisOutput, analyze_scan
+from app.services.audit import create_audit_log
 from app.services.scan import (
     create_scan,
     get_user_scan,
@@ -30,6 +44,14 @@ router = APIRouter(
 )
 
 
+def build_rate_limiter(redis: Redis) -> RateLimiter:
+    return RateLimiter(
+        redis,
+        limit=settings.rate_limit_requests,
+        window_seconds=settings.rate_limit_window_seconds,
+    )
+
+
 def build_scan_detail(
     scan,
     output: ScanAnalysisOutput | None = None,
@@ -43,7 +65,12 @@ def build_scan_detail(
             "category": scan.analysis_result.category,
             "verdict": scan.analysis_result.verdict,
             "recommendation": scan.analysis_result.recommendation,
-            "priority": None,
+            # Safe access: works whether or not Recommendation has a priority field
+            "priority": (
+                getattr(output.recommendation, "priority", None)
+                if output
+                else None
+            ),
             "summary": output.risk_summary if output else None,
             "why": (
                 [asdict(item) for item in output.explanations]
@@ -70,8 +97,10 @@ def build_scan_detail(
 )
 async def create_new_scan(
     payload: ScanCreate,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis),
 ) -> ScanDetailResponse:
     input_type = payload.input_type.lower().strip()
 
@@ -92,7 +121,26 @@ async def create_new_scan(
             detail="Scan content cannot be empty.",
         )
 
+    # Read ids up front: ORM objects expire after a commit
     user_id = current_user.id
+
+    # Rate limit per user, checked before any scan row is created
+    rate_limiter = build_rate_limiter(redis)
+
+    allowed = await rate_limiter.is_allowed(
+        f"user:{user_id}"
+    )
+
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded. Please try again later.",
+            headers={
+                "Retry-After": str(
+                    settings.rate_limit_window_seconds
+                )
+            },
+        )
 
     scan = await create_scan(
         db,
@@ -125,7 +173,26 @@ async def create_new_scan(
             detail="Scan could not be loaded after analysis.",
         )
 
-    return build_scan_detail(scan, output)
+    # Build the response before the audit commit, which may expire ORM objects
+    response = build_scan_detail(scan, output)
+
+    client_ip, user_agent = get_request_metadata(request)
+
+    await create_audit_log(
+        db,
+        user_id=user_id,
+        action=AuditAction.SCAN_CREATED,
+        resource_type="scan",
+        resource_id=scan_id,
+        ip_address=client_ip,
+        user_agent=user_agent,
+        metadata={
+            "input_type": input_type,
+        },
+    )
+    await db.commit()
+
+    return response
 
 
 @router.get(
@@ -164,13 +231,16 @@ async def list_scans(
 )
 async def get_scan(
     scan_id: uuid.UUID,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ScanDetailResponse:
+    user_id = current_user.id
+
     scan = await get_user_scan(
         db,
         scan_id=scan_id,
-        user_id=current_user.id,
+        user_id=user_id,
     )
 
     if scan is None:
@@ -179,4 +249,20 @@ async def get_scan(
             detail="Scan not found.",
         )
 
-    return build_scan_detail(scan)
+    # Ownership is confirmed above, so it is safe to record the view
+    response = build_scan_detail(scan)
+
+    client_ip, user_agent = get_request_metadata(request)
+
+    await create_audit_log(
+        db,
+        user_id=user_id,
+        action=AuditAction.SCAN_VIEWED,
+        resource_type="scan",
+        resource_id=scan_id,
+        ip_address=client_ip,
+        user_agent=user_agent,
+    )
+    await db.commit()
+
+    return response

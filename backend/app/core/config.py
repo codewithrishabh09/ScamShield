@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -7,6 +8,18 @@ class Settings(BaseSettings):
     app_name: str = "ScamShield"
     app_env: str = "development"
     debug: bool = True
+
+    @field_validator("debug", mode="before")
+    @classmethod
+    def parse_debug(cls, value: object) -> object:
+        """Accept common deployment labels without enabling debug mode."""
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"development", "dev", "debug"}:
+                return True
+            if normalized in {"production", "prod", "release"}:
+                return False
+        return value
 
     database_url: str = (
         "postgresql+asyncpg://"
