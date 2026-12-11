@@ -246,8 +246,8 @@ async def test_analyze_scan_integrates_rules_url_and_ml(
     assert output.analysis_result.risk_score == Decimal("79.00")
     assert output.analysis_result.risk_level == "high"
     assert output.analysis_result.category == "phishing"
-    # risk_engine only returns "suspicious" (>= 60) or "likely_safe"
-    assert output.analysis_result.verdict == "suspicious"
+    # 79.00 falls in the 60-80 band, which maps to "high_risk"
+    assert output.analysis_result.verdict == "high_risk"
     assert (
         output.analysis_result.model_version
         == "rules-v1+url-v1+ml-tfidf-lr-v1"
