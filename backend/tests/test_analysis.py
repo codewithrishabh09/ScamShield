@@ -2,9 +2,17 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.detectors.base import DetectionFinding
+from app.models.analysis_result import AnalysisResult
+from app.models.risk_finding import RiskFinding
+from app.models.scan import Scan
+from app.models.url_analysis import URLAnalysis
 from app.services import analysis
 from app.services.analysis import (
+    analyze_scan,
     calculate_ml_score,
     is_ml_signal_strong,
     safe_classify,
@@ -20,14 +28,71 @@ class FakeSignal:
     score_contribution: Decimal
 
 
+@dataclass
+class FakeURLResult:
+    url: str
+    domain: str
+    is_https: bool
+    is_suspicious: bool
+    risk_score: Decimal
+    signals: list
+
+
+def make_rule_finding(
+    *,
+    finding_type: str = "test_phishing",
+    category: str = "phishing",
+    severity: str = "high",
+    score: str = "30.00",
+) -> DetectionFinding:
+    return DetectionFinding(
+        pattern_name=finding_type,
+        finding_type=finding_type,
+        category=category,
+        severity=severity,
+        title="Test phishing indicator",
+        description="Test phishing indicator detected.",
+        evidence="verify your account",
+        score_contribution=Decimal(score),
+    )
+
+
+def make_url_result() -> FakeURLResult:
+    signal = DetectionFinding(
+        pattern_name="suspicious_url",
+        finding_type="suspicious_url",
+        category="phishing",
+        severity="high",
+        title="Suspicious URL detected",
+        description="The URL contains suspicious characteristics.",
+        evidence="http://verify-account.example.click",
+        score_contribution=Decimal("30.00"),
+    )
+
+    return FakeURLResult(
+        url="http://verify-account.example.click",
+        domain="verify-account.example.click",
+        is_https=False,
+        is_suspicious=True,
+        risk_score=Decimal("30.00"),
+        signals=[signal],
+    )
+
+
 def test_ml_signal_is_strong_above_threshold() -> None:
-    result = MLClassification(category="otp_scam", confidence=0.91)
+    result = MLClassification(
+        category="otp_scam",
+        confidence=0.91,
+    )
 
     assert is_ml_signal_strong(result) is True
 
 
 def test_ml_signal_is_weak_below_threshold() -> None:
-    result = MLClassification(category="otp_scam", confidence=0.50)
+    result = MLClassification(
+        category="otp_scam",
+        confidence=0.50,
+    )
 
     assert is_ml_signal_strong(result) is False
 
@@ -37,19 +102,28 @@ def test_ml_signal_is_weak_when_missing() -> None:
 
 
 def test_ml_score_scales_with_confidence() -> None:
-    result = MLClassification(category="otp_scam", confidence=0.91)
+    result = MLClassification(
+        category="otp_scam",
+        confidence=0.91,
+    )
 
     assert calculate_ml_score(result) == Decimal("18.20")
 
 
 def test_ml_score_is_capped_at_max() -> None:
-    result = MLClassification(category="otp_scam", confidence=1.0)
+    result = MLClassification(
+        category="otp_scam",
+        confidence=1.0,
+    )
 
     assert calculate_ml_score(result) == Decimal("20.00")
 
 
 def test_ml_score_is_zero_for_weak_or_missing_result() -> None:
-    weak = MLClassification(category="otp_scam", confidence=0.40)
+    weak = MLClassification(
+        category="otp_scam",
+        confidence=0.40,
+    )
 
     assert calculate_ml_score(weak) == Decimal("0")
     assert calculate_ml_score(None) == Decimal("0")
@@ -81,7 +155,11 @@ def test_safe_classify_returns_none_when_model_missing(
     def raise_missing(text: str):
         raise FileNotFoundError
 
-    monkeypatch.setattr(analysis, "classify_text", raise_missing)
+    monkeypatch.setattr(
+        analysis,
+        "classify_text",
+        raise_missing,
+    )
 
     assert safe_classify("any text") is None
 
@@ -92,6 +170,337 @@ def test_safe_classify_returns_none_on_unexpected_error(
     def raise_error(text: str):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(analysis, "classify_text", raise_error)
+    monkeypatch.setattr(
+        analysis,
+        "classify_text",
+        raise_error,
+    )
 
     assert safe_classify("any text") is None
+
+
+@pytest.mark.asyncio
+async def test_analyze_scan_integrates_rules_url_and_ml(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan = Scan(
+        user_id=None,
+        input_type="message",
+        content=(
+            "URGENT verify your account and click "
+            "http://verify-account.example.click"
+        ),
+        status="pending",
+    )
+
+    db_session.add(scan)
+
+    await db_session.flush()
+
+    async def fake_detect_rules(
+        db,
+        content,
+    ):
+        return [
+            make_rule_finding(
+                finding_type="account_threat",
+                category="phishing",
+                severity="high",
+                score="30.00",
+            )
+        ]
+
+    monkeypatch.setattr(
+        analysis,
+        "detect_rules",
+        fake_detect_rules,
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "analyze_content_urls",
+        lambda content: [make_url_result()],
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "classify_text",
+        lambda text: MLClassification(
+            category="phishing",
+            confidence=0.95,
+        ),
+    )
+
+    output = await analyze_scan(
+        db_session,
+        scan,
+    )
+
+    assert output.analysis_result.risk_score >= Decimal("0")
+    assert output.analysis_result.risk_score <= Decimal("100")
+    assert output.analysis_result.risk_level in {
+        "low",
+        "medium",
+        "high",
+        "critical",
+    }
+    assert output.analysis_result.category == "phishing"
+    assert output.analysis_result.verdict == "scam"
+    assert (
+        output.analysis_result.model_version
+        == "rules-v1+url-v1+ml-tfidf-lr-v1"
+    )
+
+    assert scan.status == "completed"
+    assert scan.completed_at is not None
+
+    result = await db_session.execute(
+        select(RiskFinding).where(
+            RiskFinding.analysis_id
+            == output.analysis_result.id
+        )
+    )
+
+    findings = list(result.scalars().all())
+
+    finding_types = {
+        finding.finding_type
+        for finding in findings
+    }
+
+    assert "account_threat" in finding_types
+    assert "ml_classification" in finding_types
+    assert "suspicious_url" in finding_types
+
+    ml_findings = [
+        finding
+        for finding in findings
+        if finding.finding_type == "ml_classification"
+    ]
+
+    assert len(ml_findings) == 1
+    assert ml_findings[0].extra_metadata["model"] == (
+        "tfidf-logistic-regression-v1"
+    )
+    assert ml_findings[0].extra_metadata["category"] == "phishing"
+    assert ml_findings[0].extra_metadata["confidence"] == 0.95
+
+    url_result = await db_session.execute(
+        select(URLAnalysis).where(
+            URLAnalysis.scan_id == scan.id
+        )
+    )
+
+    url_analysis = url_result.scalar_one()
+
+    assert url_analysis.domain == (
+        "verify-account.example.click"
+    )
+    assert url_analysis.is_https is False
+    assert url_analysis.is_suspicious is True
+    assert url_analysis.risk_score == Decimal("30.00")
+
+
+@pytest.mark.asyncio
+async def test_analyze_scan_continues_when_ml_fails(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan = Scan(
+        user_id=None,
+        input_type="message",
+        content="Verify your account immediately.",
+        status="pending",
+    )
+
+    db_session.add(scan)
+
+    await db_session.flush()
+
+    async def fake_detect_rules(
+        db,
+        content,
+    ):
+        return [
+            make_rule_finding(
+                finding_type="account_threat",
+                category="phishing",
+                severity="high",
+                score="30.00",
+            )
+        ]
+
+    monkeypatch.setattr(
+        analysis,
+        "detect_rules",
+        fake_detect_rules,
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "analyze_content_urls",
+        lambda content: [],
+    )
+
+    def raise_ml_error(text: str):
+        raise RuntimeError("ML service unavailable")
+
+    monkeypatch.setattr(
+        analysis,
+        "classify_text",
+        raise_ml_error,
+    )
+
+    output = await analyze_scan(
+        db_session,
+        scan,
+    )
+
+    assert scan.status == "completed"
+
+    assert (
+        output.analysis_result.model_version
+        == "rules-v1+url-v1"
+    )
+
+    result = await db_session.execute(
+        select(RiskFinding).where(
+            RiskFinding.analysis_id
+            == output.analysis_result.id
+        )
+    )
+
+    findings = list(result.scalars().all())
+
+    assert findings
+
+    assert all(
+        finding.finding_type != "ml_classification"
+        for finding in findings
+    )
+
+
+@pytest.mark.asyncio
+async def test_analyze_scan_ignores_weak_ml_signal(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan = Scan(
+        user_id=None,
+        input_type="message",
+        content="Hello, have a nice day.",
+        status="pending",
+    )
+
+    db_session.add(scan)
+
+    await db_session.flush()
+
+    monkeypatch.setattr(
+        analysis,
+        "detect_rules",
+        lambda db, content: [],
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "analyze_content_urls",
+        lambda content: [],
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "classify_text",
+        lambda text: MLClassification(
+            category="phishing",
+            confidence=0.40,
+        ),
+    )
+
+    output = await analyze_scan(
+        db_session,
+        scan,
+    )
+
+    assert scan.status == "completed"
+
+    assert output.analysis_result.risk_score == Decimal(
+        "0.00"
+    )
+
+    assert output.analysis_result.risk_level == "low"
+
+    assert output.analysis_result.model_version == (
+        "rules-v1+url-v1"
+    )
+
+    result = await db_session.execute(
+        select(RiskFinding).where(
+            RiskFinding.analysis_id
+            == output.analysis_result.id
+        )
+    )
+
+    findings = list(result.scalars().all())
+
+    assert findings == []
+
+
+@pytest.mark.asyncio
+async def test_analyze_scan_persists_analysis_result(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    scan = Scan(
+        user_id=None,
+        input_type="message",
+        content="This is a normal message.",
+        status="pending",
+    )
+
+    db_session.add(scan)
+
+    await db_session.flush()
+
+    monkeypatch.setattr(
+        analysis,
+        "detect_rules",
+        lambda db, content: [],
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "analyze_content_urls",
+        lambda content: [],
+    )
+
+    monkeypatch.setattr(
+        analysis,
+        "classify_text",
+        lambda text: MLClassification(
+            category="phishing",
+            confidence=0.30,
+        ),
+    )
+
+    output = await analyze_scan(
+        db_session,
+        scan,
+    )
+
+    result = await db_session.execute(
+        select(AnalysisResult).where(
+            AnalysisResult.scan_id == scan.id
+        )
+    )
+
+    persisted = result.scalar_one()
+
+    assert persisted.id == output.analysis_result.id
+    assert persisted.scan_id == scan.id
+    assert persisted.risk_score == Decimal("0.00")
+    assert persisted.risk_level == "low"
+    assert persisted.category == "unknown"
+    assert persisted.verdict == "safe"
+    assert persisted.recommendation
