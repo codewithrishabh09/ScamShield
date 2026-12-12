@@ -106,7 +106,7 @@ async def create_new_scan(
 
     if input_type not in ALLOWED_INPUT_TYPES:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
                 "Unsupported input_type. "
                 "Allowed values: message, url."
@@ -117,7 +117,7 @@ async def create_new_scan(
 
     if not content:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Scan content cannot be empty.",
         )
 
