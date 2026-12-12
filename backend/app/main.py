@@ -1,7 +1,16 @@
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import text
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
+from app.core.exception_handlers import (
+    http_exception_handler,
+    scamshield_exception_handler,
+    unhandled_exception_handler,
+    validation_exception_handler,
+)
+from app.core.exceptions import ScamShieldException
 from app.db.session import AsyncSessionLocal
 from app.middleware.security_headers import (
     SecurityHeadersMiddleware,
@@ -12,6 +21,27 @@ app = FastAPI(
     title="ScamShield API",
     description="AI-powered digital scam detection and risk analysis platform.",
     version="0.1.0",
+)
+
+
+app.add_exception_handler(
+    ScamShieldException,
+    scamshield_exception_handler,
+)
+
+app.add_exception_handler(
+    StarletteHTTPException,
+    http_exception_handler,
+)
+
+app.add_exception_handler(
+    RequestValidationError,
+    validation_exception_handler,
+)
+
+app.add_exception_handler(
+    Exception,
+    unhandled_exception_handler,
 )
 
 
