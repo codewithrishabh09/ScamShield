@@ -446,7 +446,16 @@ async def test_scan_ownership_is_enforced(
     )
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Scan not found."
+
+    data = response.json()
+
+    assert data == {
+        "error": {
+            "code": "RESOURCE_NOT_FOUND",
+            "message": "Scan not found.",
+            "details": None,
+        }
+    }
 
 
 @pytest.mark.asyncio
