@@ -13,7 +13,7 @@ from app.core.exception_handlers import (
 from app.main import app
 
 
-class TestRequest(BaseModel):
+class ValidationPayload(BaseModel):
     name: str
 
 
@@ -29,7 +29,7 @@ async def error_test_client():
         )
 
     @test_app.post("/validation-error")
-    async def validation_error(payload: TestRequest):
+    async def validation_error(payload: ValidationPayload):
         return payload
 
     @test_app.get("/server-error")
@@ -52,7 +52,11 @@ async def error_test_client():
     )
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=test_app),
+        transport=httpx.ASGITransport(
+            app=test_app,
+            raise_app_exceptions=False,
+            ),
+            
         base_url="http://test",
     ) as client:
         yield client
