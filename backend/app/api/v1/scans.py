@@ -17,6 +17,7 @@ from app.core.audit import AuditAction
 from app.core.audit_context import get_request_metadata
 from app.core.config import settings
 from app.core.rate_limit import RateLimiter
+from app.core.openapi import COMMON_ERROR_RESPONSES
 from app.db.dependencies import get_current_user, get_db
 from app.db.redis import get_redis
 from app.models.user import User
@@ -94,7 +95,18 @@ def build_scan_detail(
     "",
     response_model=ScanDetailResponse,
     status_code=status.HTTP_201_CREATED,
+    summary="Analyze a suspicious message or URL",
+    description=(
+        "Creates a scan for the authenticated user and runs the ScamShield "
+        "analysis pipeline. The pipeline combines rule detection, URL "
+        "analysis, machine-learning signals, risk scoring, and "
+        "explainability."
+    ),
+    responses={
+        **COMMON_ERROR_RESPONSES,
+    },
 )
+
 async def create_new_scan(
     payload: ScanCreate,
     request: Request,
@@ -198,7 +210,17 @@ async def create_new_scan(
 @router.get(
     "",
     response_model=ScanListResponse,
+    summary="List scan history",
+    description=(
+        "Returns paginated scan history belonging only to the authenticated "
+        "user."
+    ),
+    responses={
+        401: COMMON_ERROR_RESPONSES[401],
+        422: COMMON_ERROR_RESPONSES[422],
+    },
 )
+
 async def list_scans(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -228,7 +250,19 @@ async def list_scans(
 @router.get(
     "/{scan_id}",
     response_model=ScanDetailResponse,
+    summary="Get a scan",
+    description=(
+        "Returns a scan belonging to the authenticated user. "
+        "A scan belonging to another user is intentionally reported "
+        "as not found."
+    ),
+    responses={
+        401: COMMON_ERROR_RESPONSES[401],
+        404: COMMON_ERROR_RESPONSES[404],
+        422: COMMON_ERROR_RESPONSES[422],
+    },
 )
+
 async def get_scan(
     scan_id: uuid.UUID,
     request: Request,
