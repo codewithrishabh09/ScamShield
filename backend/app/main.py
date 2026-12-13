@@ -19,8 +19,18 @@ from app.middleware.security_headers import (
 
 app = FastAPI(
     title="ScamShield API",
-    description="AI-powered digital scam detection and risk analysis platform.",
+    description=(
+        "AI-powered digital scam detection and risk analysis platform. "
+        "ScamShield combines deterministic rules, URL analysis, "
+        "machine-learning signals, risk scoring, and explainability."
+    ),
     version="0.1.0",
+    contact={
+        "name": "ScamShield API",
+    },
+    license_info={
+        "name": "MIT",
+    },
 )
 
 
