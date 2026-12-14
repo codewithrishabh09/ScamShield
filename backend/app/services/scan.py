@@ -5,6 +5,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.db.transaction import commit_with_rollback
 from app.models.analysis_result import AnalysisResult
 from app.models.scan import Scan
 
@@ -24,7 +25,8 @@ async def create_scan(
     )
 
     db.add(scan)
-    await db.commit()
+
+    await commit_with_rollback(db)
     await db.refresh(scan)
 
     return scan
@@ -46,7 +48,8 @@ async def mark_scan_failed(
             completed_at=datetime.now(timezone.utc),
         )
     )
-    await db.commit()
+
+    await commit_with_rollback(db)
 
 
 async def get_user_scan(
