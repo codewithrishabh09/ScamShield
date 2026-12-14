@@ -6,6 +6,7 @@ from app.core.security import (
     hash_password,
     verify_password,
 )
+from app.db.transaction import commit_with_rollback
 from app.models.user import User
 
 
@@ -34,7 +35,8 @@ async def register_user(
     )
 
     db.add(user)
-    await db.commit()
+
+    await commit_with_rollback(db)
     await db.refresh(user)
 
     return user
