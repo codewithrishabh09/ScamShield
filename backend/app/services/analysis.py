@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.detectors.rule_detector import detect_rules
+from app.db.transaction import commit_with_rollback
 from app.models.analysis_result import AnalysisResult
 from app.models.risk_finding import RiskFinding
 from app.models.scan import Scan
@@ -221,7 +222,7 @@ async def analyze_scan(
     scan.status = "completed"
     scan.completed_at = datetime.now(timezone.utc)
 
-    await db.commit()
+    await commit_with_rollback(db)
     await db.refresh(analysis_result)
 
     return ScanAnalysisOutput(
