@@ -22,7 +22,7 @@ async def test_mark_scan_failed_rolls_back_before_updating_scan(
     db = FakeDB()
     scan_id = "11111111-1111-1111-1111-111111111111"
 
-    committed = AsyncMock()
+    committed = Mock()
 
     async def fake_commit_with_rollback(session):
         assert session is db
@@ -42,14 +42,18 @@ async def test_mark_scan_failed_rolls_back_before_updating_scan(
 
     db.rollback.assert_awaited_once()
     db.execute.assert_awaited_once()
-    committed.assert_awaited_once()
+    committed.assert_called_once()
     db.commit.assert_awaited_once()
 
     statement = db.execute.await_args.args[0]
 
     assert isinstance(statement, Update)
 
-    compiled = str(statement.compile(compile_kwargs={"literal_binds": False}))
+    compiled = str(
+        statement.compile(
+            compile_kwargs={"literal_binds": False},
+        )
+    )
 
     assert "UPDATE scans SET status=:status" in compiled
     assert "completed_at=:completed_at" in compiled
