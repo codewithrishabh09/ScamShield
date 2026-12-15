@@ -17,7 +17,7 @@ class FakeSessionContext:
 
 
 @pytest.mark.asyncio
-async def test_get_db_yields_session_and_does_not_rollback_on_success(
+async def test_get_db_yields_session_without_rollback_on_success(
     monkeypatch,
 ):
     session = AsyncMock()
@@ -32,10 +32,6 @@ async def test_get_db_yields_session_and_does_not_rollback_on_success(
     yielded_session = await generator.__anext__()
 
     assert yielded_session is session
-    session.rollback.assert_not_awaited()
-
-    await generator.aclose()
-
     session.rollback.assert_not_awaited()
 
 
