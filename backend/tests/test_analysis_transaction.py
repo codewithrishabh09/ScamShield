@@ -32,6 +32,8 @@ async def test_analysis_transaction_uses_commit_with_rollback(
     scan = SimpleNamespace(
         id="test-scan-id",
         content="test content",
+        status="pending",
+        completed_at=None,
     )
 
     async def fake_detect_rules(db, content):

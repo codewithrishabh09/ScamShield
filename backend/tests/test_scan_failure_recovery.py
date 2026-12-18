@@ -3,15 +3,21 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from sqlalchemy.sql import Update
-
 from app.services import scan as scan_service
 
 
 class FakeDB:
-    def __init__(self):
+    def __init__(self, scan=None):
+        self.scan = scan or SimpleNamespace(
+            status="pending",
+            completed_at=None,
+        )
         self.rollback = AsyncMock()
-        self.execute = AsyncMock()
+        self.execute = AsyncMock(
+            return_value=SimpleNamespace(
+                scalar_one_or_none=Mock(return_value=self.scan),
+            ),
+        )
         self.commit = AsyncMock()
 
 
@@ -47,22 +53,18 @@ async def test_mark_scan_failed_rolls_back_before_updating_scan(
 
     statement = db.execute.await_args.args[0]
 
-    assert isinstance(statement, Update)
-
     compiled = str(
         statement.compile(
             compile_kwargs={"literal_binds": False},
         )
     )
 
-    assert "UPDATE scans SET status=:status" in compiled
-    assert "completed_at=:completed_at" in compiled
-
-    values = statement.compile().params
-
-    assert values["status"] == "failed"
-    assert isinstance(values["completed_at"], datetime)
-    assert values["completed_at"].tzinfo is not None
+    assert "SELECT scans." in compiled
+    assert "scans.id = :id_1" in compiled
+    assert statement.compile().params["id_1"] == scan_id
+    assert db.scan.status == "failed"
+    assert isinstance(db.scan.completed_at, datetime)
+    assert db.scan.completed_at.tzinfo is not None
 
 
 @pytest.mark.asyncio
@@ -96,9 +98,7 @@ async def test_mark_scan_failed_preserves_scan_id_filter(
 
     assert "scans.id = :id_1" in compiled
 
-    params = statement.compile().params
-
-    assert params["id_1"] == scan_id
+    assert statement.compile().params["id_1"] == scan_id
 
 
 @pytest.mark.asyncio
@@ -115,11 +115,9 @@ async def test_mark_scan_failed_commits_failed_state_after_rollback(
 
     async def fake_execute(statement):
         events.append("update")
-
-        values = statement.compile().params
-
-        assert values["status"] == "failed"
-        assert isinstance(values["completed_at"], datetime)
+        return SimpleNamespace(
+            scalar_one_or_none=Mock(return_value=db.scan),
+        )
 
     async def fake_commit_with_rollback(session):
         events.append("commit")
@@ -166,12 +164,9 @@ async def test_mark_scan_failed_does_not_use_original_pending_state(
         scan_id=scan_id,
     )
 
-    statement = db.execute.await_args.args[0]
-    values = statement.compile().params
-
-    assert values["status"] == "failed"
-    assert values["status"] != "pending"
-    assert isinstance(values["completed_at"], datetime)
+    assert db.scan.status == "failed"
+    assert db.scan.status != "pending"
+    assert isinstance(db.scan.completed_at, datetime)
 
 
 @pytest.mark.asyncio
@@ -204,6 +199,7 @@ async def test_mark_scan_failed_preserves_commit_failure(
     assert exc_info.value is commit_error
     db.rollback.assert_awaited_once()
     db.execute.assert_awaited_once()
+    assert db.scan.status == "failed"
 
 
 def test_failed_scan_has_no_analysis_result_in_service_contract():
