@@ -16,25 +16,19 @@ from app.risk.engine import calculate_risk
 from app.risk.explainability import Explanation as RiskExplanation
 from app.risk.explainability import build_explanation
 from app.risk.scoring import deduplicate_findings
-from app.services.explanation import (
-    Explanation,
-    build_explanations,
-)
-from app.services.ml_classifier import (
-    MLClassification,
-    classify_text,
+from app.services.explanation import Explanation, build_explanations
+from app.services.ml_classifier import MLClassification, classify_text
+from app.services.scan_lifecycle import (
+    SCAN_STATUS_COMPLETED,
+    transition_scan,
 )
 from app.services.url_analyzer import analyze_content_urls
-
 
 logger = logging.getLogger(__name__)
 
 ML_CONFIDENCE_THRESHOLD = 0.70
-
 ML_MAX_SCORE = Decimal("20")
-
 ML_MODEL_NAME = "tfidf-logistic-regression-v1"
-
 ML_EVIDENCE_MAX_CHARS = 500
 
 
@@ -48,7 +42,6 @@ class ScanAnalysisOutput:
 
 
 def serialize_signals(signals) -> list[dict]:
-    """Convert signal objects into JSON-serializable dicts for the JSONB column."""
     serialized = []
 
     for signal in signals:
@@ -69,31 +62,30 @@ def serialize_signals(signals) -> list[dict]:
 
 
 def safe_classify(text: str) -> MLClassification | None:
-    """Run the ML classifier as an optional signal.
-
-    Returns None if the model file is missing or classification fails,
-    so rule-based and URL analysis keep working.
-    """
     try:
         return classify_text(text)
     except FileNotFoundError:
         logger.warning("ML model not found, skipping ML signal.")
     except Exception:
-        logger.exception("ML classification failed, skipping ML signal.")
+        logger.exception(
+            "ML classification failed, skipping ML signal."
+        )
 
     return None
 
 
-def is_ml_signal_strong(ml_result: MLClassification | None) -> bool:
-    """Return True when the ML result is present and confident enough."""
+def is_ml_signal_strong(
+    ml_result: MLClassification | None,
+) -> bool:
     return (
         ml_result is not None
         and ml_result.confidence >= ML_CONFIDENCE_THRESHOLD
     )
 
 
-def calculate_ml_score(ml_result: MLClassification | None) -> Decimal:
-    """Convert ML confidence into risk points, capped at ML_MAX_SCORE."""
+def calculate_ml_score(
+    ml_result: MLClassification | None,
+) -> Decimal:
     if not is_ml_signal_strong(ml_result):
         return Decimal("0")
 
@@ -102,7 +94,10 @@ def calculate_ml_score(ml_result: MLClassification | None) -> Decimal:
         ML_MAX_SCORE,
     )
 
-    return score.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return score.quantize(
+        Decimal("0.01"),
+        rounding=ROUND_HALF_UP,
+    )
 
 
 async def analyze_scan(
@@ -112,25 +107,46 @@ async def analyze_scan(
     scan_id = scan.id
     scan_content = scan.content
 
-    rule_matches = await detect_rules(db, scan_content)
+    rule_matches = await detect_rules(
+        db,
+        scan_content,
+    )
 
-    url_results = analyze_content_urls(scan_content)
+    url_results = analyze_content_urls(
+        scan_content,
+    )
 
-    ml_result = safe_classify(scan_content)
-    ml_strong = is_ml_signal_strong(ml_result)
-    ml_score = calculate_ml_score(ml_result)
+    ml_result = safe_classify(
+        scan_content,
+    )
+
+    ml_strong = is_ml_signal_strong(
+        ml_result,
+    )
+
+    ml_score = calculate_ml_score(
+        ml_result,
+    )
 
     all_findings = list(rule_matches)
 
     for result in url_results:
-        all_findings.extend(result.signals)
+        all_findings.extend(
+            result.signals
+        )
 
-    unique_findings = deduplicate_findings(all_findings)
+    unique_findings = deduplicate_findings(
+        all_findings
+    )
 
     risk_result = calculate_risk(
         unique_findings,
         extra_score=ml_score,
-        extra_category=ml_result.category if ml_strong else None,
+        extra_category=(
+            ml_result.category
+            if ml_strong
+            else None
+        ),
     )
 
     explanation = build_explanation(
@@ -138,16 +154,22 @@ async def analyze_scan(
         unique_findings,
     )
 
-    explanations = build_explanations(all_findings)
+    explanations = build_explanations(
+        all_findings
+    )
 
     if ml_strong:
         explanations.append(
             Explanation(
                 finding_type="ml_classification",
-                title=f"ML model detected {ml_result.category}",
+                title=(
+                    f"ML model detected "
+                    f"{ml_result.category}"
+                ),
                 description=(
-                    "The NLP classifier identified language "
-                    "patterns associated with this scam category."
+                    "The NLP classifier identified "
+                    "language patterns associated "
+                    "with this scam category."
                 ),
                 evidence=None,
                 severity="medium",
@@ -161,7 +183,9 @@ async def analyze_scan(
         risk_level=risk_result.risk_level,
         category=risk_result.category,
         verdict=risk_result.verdict,
-        recommendation=explanation.recommendation.summary,
+        recommendation=(
+            explanation.recommendation.summary
+        ),
         model_version=(
             "rules-v1+url-v1+ml-tfidf-lr-v1"
             if ml_strong
@@ -170,6 +194,7 @@ async def analyze_scan(
     )
 
     db.add(analysis_result)
+
     await db.flush()
 
     for match in rule_matches:
@@ -191,12 +216,18 @@ async def analyze_scan(
                 analysis_id=analysis_result.id,
                 finding_type="ml_classification",
                 severity="medium",
-                title=f"ML model detected {ml_result.category}",
-                description=(
-                    "The NLP classifier identified language "
-                    "patterns associated with this scam category."
+                title=(
+                    f"ML model detected "
+                    f"{ml_result.category}"
                 ),
-                evidence=scan_content[:ML_EVIDENCE_MAX_CHARS],
+                description=(
+                    "The NLP classifier identified "
+                    "language patterns associated "
+                    "with this scam category."
+                ),
+                evidence=scan_content[
+                    :ML_EVIDENCE_MAX_CHARS
+                ],
                 score_contribution=ml_score,
                 extra_metadata={
                     "model": ML_MODEL_NAME,
@@ -215,15 +246,23 @@ async def analyze_scan(
                 is_https=result.is_https,
                 is_suspicious=result.is_suspicious,
                 risk_score=result.risk_score,
-                signals=serialize_signals(result.signals),
+                signals=serialize_signals(
+                    result.signals
+                ),
             )
         )
 
-    scan.status = "completed"
-    scan.completed_at = datetime.now(timezone.utc)
+    transition_scan(
+        scan,
+        target_status=SCAN_STATUS_COMPLETED,
+        completed_at=datetime.now(timezone.utc),
+    )
 
     await commit_with_rollback(db)
-    await db.refresh(analysis_result)
+
+    await db.refresh(
+        analysis_result
+    )
 
     return ScanAnalysisOutput(
         analysis_result=analysis_result,
