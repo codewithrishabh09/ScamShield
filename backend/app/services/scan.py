@@ -1,13 +1,18 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db.transaction import commit_with_rollback
 from app.models.analysis_result import AnalysisResult
 from app.models.scan import Scan
+from app.services.scan_lifecycle import (
+    SCAN_STATUS_PENDING,
+    SCAN_STATUS_FAILED,
+    transition_scan,
+)
 
 
 async def create_scan(
@@ -21,7 +26,8 @@ async def create_scan(
         user_id=user_id,
         input_type=input_type,
         content=content.strip(),
-        status="pending",
+        status=SCAN_STATUS_PENDING,
+        completed_at=None,
     )
 
     db.add(scan)
@@ -37,16 +43,26 @@ async def mark_scan_failed(
     *,
     scan_id: uuid.UUID,
 ) -> None:
-    """Mark a scan as failed after the analysis pipeline raised an error."""
+    """
+    Mark a scan as failed after the analysis pipeline raises an error.
+
+    The analysis transaction is rolled back first. The failure state
+    is then persisted in its own transaction.
+    """
     await db.rollback()
 
-    await db.execute(
-        update(Scan)
-        .where(Scan.id == scan_id)
-        .values(
-            status="failed",
-            completed_at=datetime.now(timezone.utc),
-        )
+    result = await db.execute(
+        select(Scan).where(Scan.id == scan_id)
+    )
+    scan = result.scalar_one_or_none()
+
+    if scan is None:
+        return
+
+    transition_scan(
+        scan,
+        target_status=SCAN_STATUS_FAILED,
+        completed_at=datetime.now(timezone.utc),
     )
 
     await commit_with_rollback(db)
