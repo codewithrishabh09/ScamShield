@@ -3,12 +3,27 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
+
 ALLOWED_INPUT_TYPES = {"message", "url"}
+
+MIN_SCAN_CONTENT_LENGTH = 1
+MAX_SCAN_CONTENT_LENGTH = 10_000
 
 
 class ScanCreate(BaseModel):
-    input_type: str = Field(min_length=1, max_length=30)
-    content: str = Field(min_length=1, max_length=10000)
+    model_config = ConfigDict(
+        str_strip_whitespace=True,
+        extra="forbid",
+    )
+
+    input_type: str = Field(
+        min_length=1,
+        max_length=30,
+    )
+    content: str = Field(
+        min_length=MIN_SCAN_CONTENT_LENGTH,
+        max_length=MAX_SCAN_CONTENT_LENGTH,
+    )
 
 
 class RecommendationResponse(BaseModel):
