@@ -143,6 +143,112 @@ INITIAL_PATTERNS = [
             "return claims."
         ),
     },
+    {
+        "name": "delivery_fee_request",
+        "category": "delivery_scam",
+        "pattern": (
+            r"\b(delivery|courier|parcel|package)\b.{0,80}"
+            r"\b(fee|charge|payment|pay|customs|shipping)\b"
+        ),
+        "severity": "high",
+        "score_weight": 20,
+        "description": (
+            "Detects suspicious delivery or courier messages "
+            "requesting payment or additional charges."
+        ),
+    },
+    {
+        "name": "loan_fee_request",
+        "category": "loan_scam",
+        "pattern": (
+            r"\b(loan|personal loan|instant loan|credit)\b.{0,80}"
+            r"\b(processing fee|advance fee|upfront fee|"
+            r"deposit|registration fee|pay)\b"
+        ),
+        "severity": "high",
+        "score_weight": 20,
+        "description": (
+            "Detects suspicious loan offers that request "
+            "advance payments or processing fees."
+        ),
+    },
+    {
+        "name": "tech_support_scam",
+        "category": "tech_support",
+        "pattern": (
+            r"\b(virus|malware|hacked|infected|security alert)\b"
+            r".{0,80}"
+            r"\b(support|technician|call|helpdesk|help desk)\b"
+        ),
+        "severity": "high",
+        "score_weight": 20,
+        "description": (
+            "Detects technical support scam language involving "
+            "fake security alerts or support contacts."
+        ),
+    },
+    {
+        "name": "remote_access_request",
+        "category": "tech_support",
+        "pattern": (
+            r"\b(anydesk|teamviewer|remote desktop|"
+            r"remote access|screen sharing|screen share)\b"
+        ),
+        "severity": "critical",
+        "score_weight": 25,
+        "description": (
+            "Detects requests for remote device access that "
+            "may enable unauthorized control."
+        ),
+    },
+    {
+        "name": "crypto_investment",
+        "category": "crypto_scam",
+        "pattern": (
+            r"\b(crypto|cryptocurrency|bitcoin|ethereum|usdt)\b"
+            r".{0,80}"
+            r"\b(guaranteed|profit|return|double|investment|"
+            r"fixed return)\b"
+        ),
+        "severity": "critical",
+        "score_weight": 25,
+        "description": (
+            "Detects suspicious cryptocurrency investment claims "
+            "promising unrealistic returns."
+        ),
+    },
+    {
+        "name": "impersonation_claim",
+        "category": "impersonation",
+        "pattern": (
+            r"\b(official|bank officer|police officer|"
+            r"government officer|rbi|income tax|customs|"
+            r"support team)\b.{0,80}"
+            r"\b(speaking|calling|contacting|message|"
+            r"representing|on behalf)\b"
+        ),
+        "severity": "high",
+        "score_weight": 20,
+        "description": (
+            "Detects language that may indicate impersonation "
+            "of an authority or trusted organization."
+        ),
+    },
+    {
+        "name": "fake_support_contact",
+        "category": "impersonation",
+        "pattern": (
+            r"\b(customer support|customer care|support number|"
+            r"helpline|helpdesk|help desk)\b.{0,80}"
+            r"\b(call|contact|whatsapp|telegram|message)\b"
+        ),
+        "severity": "high",
+        "score_weight": 20,
+        "description": (
+            "Detects suspicious customer-support contact language "
+            "commonly associated with fake support scams."
+        ),
+    },
 ]
 
 
