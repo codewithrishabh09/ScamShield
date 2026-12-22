@@ -1,5 +1,8 @@
+import re
+
 import pytest
-from sqlalchemy import select
+import pytest_asyncio
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.threat_pattern import ThreatPattern
@@ -20,41 +23,42 @@ EXPECTED_NEW_PATTERNS = {
 }
 
 
+@pytest_asyncio.fixture
+async def clean_db(db_session: AsyncSession) -> AsyncSession:
+    # The dev database already holds seeded patterns, which would change
+    # the insert counts. Empty the table inside the test transaction;
+    # db_session rolls everything back afterwards, so real data is safe.
+    await db_session.execute(delete(ThreatPattern))
+    await db_session.flush()
+
+    return db_session
+
+
 @pytest.mark.asyncio
 async def test_seed_threat_patterns_inserts_initial_patterns(
-    db_session: AsyncSession,
+    clean_db: AsyncSession,
 ) -> None:
-    inserted = await seed_threat_patterns(db_session)
+    inserted = await seed_threat_patterns(clean_db)
 
     assert inserted == len(INITIAL_PATTERNS)
 
-    result = await db_session.execute(
-        select(ThreatPattern)
-    )
+    result = await clean_db.execute(select(ThreatPattern))
 
     patterns = result.scalars().all()
 
     assert len(patterns) == len(INITIAL_PATTERNS)
 
-    names = {
-        pattern.name
-        for pattern in patterns
-    }
+    names = {pattern.name for pattern in patterns}
 
     assert EXPECTED_NEW_PATTERNS.issubset(names)
 
 
 @pytest.mark.asyncio
 async def test_seed_threat_patterns_is_idempotent(
-    db_session: AsyncSession,
+    clean_db: AsyncSession,
 ) -> None:
-    first_inserted = await seed_threat_patterns(
-        db_session
-    )
-
-    second_inserted = await seed_threat_patterns(
-        db_session
-    )
+    first_inserted = await seed_threat_patterns(clean_db)
+    second_inserted = await seed_threat_patterns(clean_db)
 
     assert first_inserted == len(INITIAL_PATTERNS)
     assert second_inserted == 0
@@ -62,13 +66,11 @@ async def test_seed_threat_patterns_is_idempotent(
 
 @pytest.mark.asyncio
 async def test_seeded_patterns_have_valid_detection_metadata(
-    db_session: AsyncSession,
+    clean_db: AsyncSession,
 ) -> None:
-    await seed_threat_patterns(db_session)
+    await seed_threat_patterns(clean_db)
 
-    result = await db_session.execute(
-        select(ThreatPattern)
-    )
+    result = await clean_db.execute(select(ThreatPattern))
 
     patterns = result.scalars().all()
 
@@ -119,21 +121,19 @@ async def test_seeded_patterns_have_valid_detection_metadata(
     ],
 )
 async def test_new_patterns_match_expected_threat_language(
-    db_session: AsyncSession,
+    clean_db: AsyncSession,
     pattern_name: str,
     message: str,
 ) -> None:
-    await seed_threat_patterns(db_session)
+    await seed_threat_patterns(clean_db)
 
-    result = await db_session.execute(
+    result = await clean_db.execute(
         select(ThreatPattern).where(
             ThreatPattern.name == pattern_name
         )
     )
 
     pattern = result.scalar_one()
-
-    import re
 
     assert re.search(
         pattern.pattern,
@@ -144,25 +144,18 @@ async def test_new_patterns_match_expected_threat_language(
 
 @pytest.mark.asyncio
 async def test_seed_does_not_duplicate_existing_patterns(
-    db_session: AsyncSession,
+    clean_db: AsyncSession,
 ) -> None:
     existing = INITIAL_PATTERNS[0]
 
-    db_session.add(
-        ThreatPattern(
-            **existing,
-        )
-    )
+    clean_db.add(ThreatPattern(**existing))
+    await clean_db.commit()
 
-    await db_session.commit()
-
-    inserted = await seed_threat_patterns(
-        db_session
-    )
+    inserted = await seed_threat_patterns(clean_db)
 
     assert inserted == len(INITIAL_PATTERNS) - 1
 
-    result = await db_session.execute(
+    result = await clean_db.execute(
         select(ThreatPattern).where(
             ThreatPattern.name == existing["name"]
         )
