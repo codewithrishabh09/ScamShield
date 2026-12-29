@@ -32,8 +32,6 @@ def make_finding(
     )
 
 
-# ---- Existing tests (risk_engine) ----
-
 
 def test_risk_score_is_capped_at_100() -> None:
     score = calculate_risk_score(
@@ -63,8 +61,7 @@ def test_critical_risk() -> None:
 
 
 def test_suspicious_verdict() -> None:
-    # If risk_engine.determine_verdict is still 2-level, change this to "suspicious"
-    assert determine_verdict(Decimal("70")) == "high_risk"
+    assert determine_verdict(Decimal("70")) == "suspicious"
 
 
 def test_safe_verdict() -> None:
@@ -85,9 +82,6 @@ def test_category() -> None:
 
 def test_unknown_category() -> None:
     assert determine_category([]) == "unknown"
-
-
-# ---- New tests (app.risk.engine) ----
 
 
 def test_calculate_risk_exposes_rule_score() -> None:
