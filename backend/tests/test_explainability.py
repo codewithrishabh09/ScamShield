@@ -25,18 +25,44 @@ def make_finding(
     )
 
 
+def make_otp_finding() -> DetectionFinding:
+    return DetectionFinding(
+        pattern_name="otp_request",
+        finding_type="otp_request",
+        category="otp_scam",
+        severity="critical",
+        title="OTP request detected",
+        description="The message requests an OTP.",
+        evidence="Share your OTP now",
+        score_contribution=Decimal("25"),
+    )
+
+
 def make_risk(
     score: str,
     risk_level: str,
     category: str = "phishing",
     verdict: str = "suspicious",
+    *,
+    rule_score: str | None = None,
+    extra_score: str = "0",
+    signal_count: int = 0,
+    strongest_signal: str | None = None,
 ) -> RiskResult:
     return RiskResult(
         risk_score=Decimal(score),
         risk_level=risk_level,
         category=category,
         verdict=verdict,
+        # Default the rule score to the total, so existing tests keep working
+        rule_score=Decimal(rule_score if rule_score is not None else score),
+        extra_score=Decimal(extra_score),
+        signal_count=signal_count,
+        strongest_signal=strongest_signal,
     )
+
+
+# ---- Existing tests ----
 
 
 def test_critical_scam_explanation():
@@ -54,10 +80,7 @@ def test_critical_scam_explanation():
         )
     ]
 
-    explanation = build_explanation(
-        risk,
-        findings,
-    )
+    explanation = build_explanation(risk, findings)
 
     assert (
         "strong indicators" in explanation.summary.lower()
@@ -66,10 +89,7 @@ def test_critical_scam_explanation():
 
 
 def test_otp_recommendation():
-    risk = make_risk(
-        score="45.00",
-        risk_level="medium",
-    )
+    risk = make_risk(score="45.00", risk_level="medium")
 
     findings = [
         make_finding(
@@ -79,10 +99,7 @@ def test_otp_recommendation():
         )
     ]
 
-    explanation = build_explanation(
-        risk,
-        findings,
-    )
+    explanation = build_explanation(risk, findings)
 
     assert any(
         "otp" in action.lower()
@@ -105,23 +122,16 @@ def test_financial_request_recommendation():
         )
     ]
 
-    explanation = build_explanation(
-        risk,
-        findings,
-    )
+    explanation = build_explanation(risk, findings)
 
     assert any(
-        "money" in action.lower()
-        or "payment" in action.lower()
+        "money" in action.lower() or "payment" in action.lower()
         for action in explanation.recommendation.actions
     )
 
 
 def test_suspicious_link_recommendation():
-    risk = make_risk(
-        score="55.00",
-        risk_level="medium",
-    )
+    risk = make_risk(score="55.00", risk_level="medium")
 
     findings = [
         make_finding(
@@ -131,14 +141,10 @@ def test_suspicious_link_recommendation():
         )
     ]
 
-    explanation = build_explanation(
-        risk,
-        findings,
-    )
+    explanation = build_explanation(risk, findings)
 
     assert any(
-        "click" in action.lower()
-        or "link" in action.lower()
+        "click" in action.lower() or "link" in action.lower()
         for action in explanation.recommendation.actions
     )
 
@@ -151,10 +157,7 @@ def test_safe_content_explanation():
         verdict="likely_safe",
     )
 
-    explanation = build_explanation(
-        risk,
-        [],
-    )
+    explanation = build_explanation(risk, [])
 
     assert (
         "no significant scam indicators"
@@ -164,8 +167,7 @@ def test_safe_content_explanation():
     assert explanation.reasons
 
     assert any(
-        "verify" in action.lower()
-        or "sender" in action.lower()
+        "verify" in action.lower() or "sender" in action.lower()
         for action in explanation.recommendation.actions
     )
 
@@ -185,12 +187,86 @@ def test_evidence_is_included_in_explanation():
         )
     ]
 
-    explanation = build_explanation(
-        risk,
-        findings,
-    )
+    explanation = build_explanation(risk, findings)
 
     assert any(
         "verify otp immediately" in reason.lower()
+        for reason in explanation.reasons
+    )
+
+
+# ---- New tests ----
+
+
+def test_explanation_includes_signal_count():
+    risk = make_risk(
+        score="32.50",
+        risk_level="medium",
+        category="otp_scam",
+        rule_score="32.50",
+        signal_count=1,
+        strongest_signal="otp_request",
+    )
+
+    explanation = build_explanation(risk, [make_otp_finding()])
+
+    assert any(
+        "1 detection signal" in reason
+        for reason in explanation.reasons
+    )
+
+
+def test_explanation_includes_rule_score():
+    risk = make_risk(
+        score="32.50",
+        risk_level="medium",
+        category="otp_scam",
+        rule_score="32.50",
+        signal_count=1,
+        strongest_signal="otp_request",
+    )
+
+    explanation = build_explanation(risk, [make_otp_finding()])
+
+    assert any(
+        "32.50 risk points" in reason
+        for reason in explanation.reasons
+    )
+
+
+def test_explanation_includes_strongest_signal():
+    risk = make_risk(
+        score="32.50",
+        risk_level="medium",
+        category="otp_scam",
+        rule_score="32.50",
+        signal_count=1,
+        strongest_signal="otp_request",
+    )
+
+    explanation = build_explanation(risk, [make_otp_finding()])
+
+    assert any(
+        "otp_request" in reason
+        for reason in explanation.reasons
+    )
+
+
+def test_explanation_includes_extra_score():
+    risk = make_risk(
+        score="15.00",
+        risk_level="low",
+        category="investment_scam",
+        verdict="likely_safe",
+        rule_score="0",
+        extra_score="15.00",
+        signal_count=0,
+        strongest_signal=None,
+    )
+
+    explanation = build_explanation(risk, [])
+
+    assert any(
+        "15.00 risk points" in reason
         for reason in explanation.reasons
     )
