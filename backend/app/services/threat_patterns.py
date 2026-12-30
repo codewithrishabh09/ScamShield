@@ -1,7 +1,19 @@
-from sqlalchemy import select
+import re
+from decimal import Decimal
+from uuid import UUID
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import AuditAction
+from app.core.exceptions import (
+    ConflictError,
+    InvalidInputError,
+    ResourceNotFoundError,
+)
+from app.db.transaction import commit_with_rollback
 from app.models.threat_pattern import ThreatPattern
+from app.services.audit import create_audit_log
 
 
 INITIAL_PATTERNS = [
@@ -280,3 +292,432 @@ async def seed_threat_patterns(
     await db.commit()
 
     return inserted
+
+
+# ---- Validation helpers ----
+
+
+def _normalize_name(name: str) -> str:
+    value = name.strip()
+
+    if not value:
+        raise InvalidInputError(
+            "Threat pattern name cannot be empty."
+        )
+
+    if len(value) > 150:
+        raise InvalidInputError(
+            "Threat pattern name cannot exceed 150 characters."
+        )
+
+    return value
+
+
+def _normalize_category(category: str) -> str:
+    value = category.strip()
+
+    if not value:
+        raise InvalidInputError(
+            "Threat pattern category cannot be empty."
+        )
+
+    if len(value) > 50:
+        raise InvalidInputError(
+            "Threat pattern category cannot exceed 50 characters."
+        )
+
+    return value
+
+
+def _validate_pattern(pattern: str) -> str:
+    value = pattern.strip()
+
+    if not value:
+        raise InvalidInputError(
+            "Threat pattern regex cannot be empty."
+        )
+
+    if len(value) > 500:
+        raise InvalidInputError(
+            "Threat pattern regex cannot exceed 500 characters."
+        )
+
+    # Reject invalid regex up front so it never reaches the detector
+    try:
+        re.compile(value)
+    except re.error as exc:
+        raise InvalidInputError(
+            f"Invalid regular expression: {exc}."
+        ) from exc
+
+    return value
+
+
+def _validate_severity(severity: str) -> str:
+    value = severity.strip().lower()
+
+    allowed = {
+        "low",
+        "medium",
+        "high",
+        "critical",
+    }
+
+    if value not in allowed:
+        raise InvalidInputError(
+            "Severity must be one of: low, medium, high, critical."
+        )
+
+    return value
+
+
+def _validate_score_weight(score_weight: Decimal) -> Decimal:
+    value = Decimal(str(score_weight))
+
+    if value <= Decimal("0"):
+        raise InvalidInputError(
+            "Score weight must be greater than 0."
+        )
+
+    if value > Decimal("100"):
+        raise InvalidInputError(
+            "Score weight cannot exceed 100."
+        )
+
+    return value.quantize(Decimal("0.01"))
+
+
+def _normalize_description(
+    description: str | None,
+) -> str | None:
+    if description is None:
+        return None
+
+    value = description.strip()
+
+    if len(value) > 1000:
+        raise InvalidInputError(
+            "Description cannot exceed 1000 characters."
+        )
+
+    return value or None
+
+
+# ---- Queries ----
+
+
+async def _get_pattern_by_id(
+    db: AsyncSession,
+    pattern_id: UUID,
+) -> ThreatPattern:
+    result = await db.execute(
+        select(ThreatPattern).where(
+            ThreatPattern.id == pattern_id
+        )
+    )
+
+    pattern = result.scalar_one_or_none()
+
+    if pattern is None:
+        raise ResourceNotFoundError(
+            "Threat pattern not found."
+        )
+
+    return pattern
+
+
+async def list_threat_patterns(
+    db: AsyncSession,
+    *,
+    page: int = 1,
+    page_size: int = 20,
+    category: str | None = None,
+    is_active: bool | None = None,
+) -> tuple[list[ThreatPattern], int]:
+    if page < 1:
+        raise InvalidInputError(
+            "Page must be greater than or equal to 1."
+        )
+
+    if page_size < 1 or page_size > 100:
+        raise InvalidInputError(
+            "Page size must be between 1 and 100."
+        )
+
+    filters = []
+
+    if category is not None:
+        normalized_category = category.strip()
+
+        if normalized_category:
+            filters.append(
+                ThreatPattern.category == normalized_category
+            )
+
+    if is_active is not None:
+        filters.append(
+            ThreatPattern.is_active == is_active
+        )
+
+    count_query = select(
+        func.count(ThreatPattern.id)
+    )
+
+    if filters:
+        count_query = count_query.where(*filters)
+
+    count_result = await db.execute(count_query)
+    total = count_result.scalar_one()
+
+    query = select(ThreatPattern).order_by(
+        ThreatPattern.created_at.desc(),
+        ThreatPattern.name.asc(),
+    )
+
+    if filters:
+        query = query.where(*filters)
+
+    query = query.offset(
+        (page - 1) * page_size
+    ).limit(page_size)
+
+    result = await db.execute(query)
+
+    return list(result.scalars().all()), total
+
+
+async def get_threat_pattern(
+    db: AsyncSession,
+    *,
+    pattern_id: UUID,
+) -> ThreatPattern:
+    return await _get_pattern_by_id(
+        db,
+        pattern_id,
+    )
+
+
+async def _ensure_unique_name(
+    db: AsyncSession,
+    *,
+    name: str,
+    exclude_id: UUID | None = None,
+) -> None:
+    query = select(ThreatPattern).where(
+        ThreatPattern.name == name
+    )
+
+    if exclude_id is not None:
+        query = query.where(
+            ThreatPattern.id != exclude_id
+        )
+
+    result = await db.execute(query)
+
+    if result.scalar_one_or_none() is not None:
+        raise ConflictError(
+            "A threat pattern with this name already exists."
+        )
+
+
+# ---- Admin operations ----
+
+
+async def create_threat_pattern(
+    db: AsyncSession,
+    *,
+    name: str,
+    category: str,
+    pattern: str,
+    severity: str,
+    score_weight: Decimal,
+    description: str | None,
+    user_id: UUID,
+) -> ThreatPattern:
+    normalized_name = _normalize_name(name)
+    normalized_category = _normalize_category(category)
+    normalized_pattern = _validate_pattern(pattern)
+    normalized_severity = _validate_severity(severity)
+    normalized_score = _validate_score_weight(score_weight)
+    normalized_description = _normalize_description(description)
+
+    await _ensure_unique_name(
+        db,
+        name=normalized_name,
+    )
+
+    threat_pattern = ThreatPattern(
+        name=normalized_name,
+        category=normalized_category,
+        pattern=normalized_pattern,
+        severity=normalized_severity,
+        score_weight=normalized_score,
+        description=normalized_description,
+        is_active=True,
+    )
+
+    db.add(threat_pattern)
+
+    # Flush so threat_pattern.id exists for the audit record
+    await db.flush()
+
+    await create_audit_log(
+        db,
+        user_id=user_id,
+        action=AuditAction.THREAT_PATTERN_CREATED,
+        resource_type="threat_pattern",
+        resource_id=threat_pattern.id,
+        metadata={
+            "name": threat_pattern.name,
+            "category": threat_pattern.category,
+            "severity": threat_pattern.severity,
+        },
+    )
+
+    await commit_with_rollback(db)
+    await db.refresh(threat_pattern)
+
+    return threat_pattern
+
+
+async def update_threat_pattern(
+    db: AsyncSession,
+    *,
+    pattern_id: UUID,
+    user_id: UUID,
+    name: str | None = None,
+    category: str | None = None,
+    pattern: str | None = None,
+    severity: str | None = None,
+    score_weight: Decimal | None = None,
+    description: str | None = None,
+) -> ThreatPattern:
+    threat_pattern = await _get_pattern_by_id(
+        db,
+        pattern_id,
+    )
+
+    if name is not None:
+        normalized_name = _normalize_name(name)
+
+        if normalized_name != threat_pattern.name:
+            await _ensure_unique_name(
+                db,
+                name=normalized_name,
+                exclude_id=pattern_id,
+            )
+
+        threat_pattern.name = normalized_name
+
+    if category is not None:
+        threat_pattern.category = _normalize_category(
+            category
+        )
+
+    if pattern is not None:
+        threat_pattern.pattern = _validate_pattern(
+            pattern
+        )
+
+    if severity is not None:
+        threat_pattern.severity = _validate_severity(
+            severity
+        )
+
+    if score_weight is not None:
+        threat_pattern.score_weight = _validate_score_weight(
+            score_weight
+        )
+
+    if description is not None:
+        threat_pattern.description = _normalize_description(
+            description
+        )
+
+    await db.flush()
+
+    await create_audit_log(
+        db,
+        user_id=user_id,
+        action=AuditAction.THREAT_PATTERN_UPDATED,
+        resource_type="threat_pattern",
+        resource_id=threat_pattern.id,
+        metadata={
+            "name": threat_pattern.name,
+        },
+    )
+
+    await commit_with_rollback(db)
+    await db.refresh(threat_pattern)
+
+    return threat_pattern
+
+
+async def set_threat_pattern_active(
+    db: AsyncSession,
+    *,
+    pattern_id: UUID,
+    user_id: UUID,
+    is_active: bool,
+) -> ThreatPattern:
+    threat_pattern = await _get_pattern_by_id(
+        db,
+        pattern_id,
+    )
+
+    threat_pattern.is_active = is_active
+
+    await db.flush()
+
+    action = (
+        AuditAction.THREAT_PATTERN_ACTIVATED
+        if is_active
+        else AuditAction.THREAT_PATTERN_DEACTIVATED
+    )
+
+    await create_audit_log(
+        db,
+        user_id=user_id,
+        action=action,
+        resource_type="threat_pattern",
+        resource_id=threat_pattern.id,
+        metadata={
+            "name": threat_pattern.name,
+            "is_active": is_active,
+        },
+    )
+
+    await commit_with_rollback(db)
+    await db.refresh(threat_pattern)
+
+    return threat_pattern
+
+
+async def delete_threat_pattern(
+    db: AsyncSession,
+    *,
+    pattern_id: UUID,
+    user_id: UUID,
+) -> None:
+    threat_pattern = await _get_pattern_by_id(
+        db,
+        pattern_id,
+    )
+
+    resource_id = threat_pattern.id
+    resource_name = threat_pattern.name
+
+    await create_audit_log(
+        db,
+        user_id=user_id,
+        action=AuditAction.THREAT_PATTERN_DELETED,
+        resource_type="threat_pattern",
+        resource_id=resource_id,
+        metadata={
+            "name": resource_name,
+        },
+    )
+
+    await db.delete(threat_pattern)
+
+    await commit_with_rollback(db)
