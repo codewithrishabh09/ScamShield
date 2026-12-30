@@ -9,3 +9,9 @@ class AuditAction:
     FEEDBACK_CREATED = "feedback.created"
 
     DASHBOARD_VIEWED = "dashboard.viewed"
+
+    THREAT_PATTERN_CREATED = "threat_pattern.created"
+    THREAT_PATTERN_UPDATED = "threat_pattern.updated"
+    THREAT_PATTERN_ACTIVATED = "threat_pattern.activated"
+    THREAT_PATTERN_DEACTIVATED = "threat_pattern.deactivated"
+    THREAT_PATTERN_DELETED = "threat_pattern.deleted"
