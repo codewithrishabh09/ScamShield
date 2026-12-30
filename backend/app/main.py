@@ -1,9 +1,11 @@
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
+from app.core.config import settings
 from app.core.exception_handlers import (
     http_exception_handler,
     scamshield_exception_handler,
@@ -22,9 +24,13 @@ app = FastAPI(
     description=(
         "AI-powered digital scam detection and risk analysis platform. "
         "ScamShield combines deterministic rules, URL analysis, "
-        "machine-learning signals, risk scoring, and explainability."
+        "machine-learning signals, risk scoring, explainability, "
+        "and threat intelligence."
     ),
     version="0.1.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
     contact={
         "name": "ScamShield API",
     },
@@ -59,11 +65,33 @@ app.add_middleware(
     SecurityHeadersMiddleware,
 )
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=[
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "OPTIONS",
+    ],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "Accept",
+    ],
+)
+
 
 app.include_router(api_router)
 
 
-@app.get("/health")
+@app.get(
+    "/health",
+    tags=["Health"],
+)
 async def health_check() -> dict[str, str]:
     return {
         "status": "healthy",
@@ -72,7 +100,10 @@ async def health_check() -> dict[str, str]:
     }
 
 
-@app.get("/health/database")
+@app.get(
+    "/health/database",
+    tags=["Health"],
+)
 async def database_health_check() -> dict[str, str]:
     async with AsyncSessionLocal() as session:
         await session.execute(text("SELECT 1"))
